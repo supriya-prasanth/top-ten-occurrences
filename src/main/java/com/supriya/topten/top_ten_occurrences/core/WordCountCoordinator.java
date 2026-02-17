@@ -10,67 +10,56 @@ import java.io.File;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.IntStream;
 
 @Slf4j
 public class WordCountCoordinator {
 
     private final File inputFile;
     private final int linesPerChunk;
-    private final int threadPoolSize;
     private final String progressFilepath;
 
     public WordCountCoordinator(File file, int linesPerChunk, int threadPoolSize, String progressFilepath) {
         this.inputFile = file;
         this.linesPerChunk = linesPerChunk;
-        this.threadPoolSize = threadPoolSize;
         this.progressFilepath = progressFilepath;
     }
 
-    public Map<String, Integer> processFile() throws IOException, InterruptedException, ExecutionException {
+    public Map<String, Integer> processFile() throws IOException {
         log.info("Starting word count process for file: {}", inputFile.getName());
-        LineReader reader= FileReaderFactory.getReader(inputFile, linesPerChunk);
+        LineReader reader = FileReaderFactory.getReader(inputFile, linesPerChunk);
 
-        //to load existing progress if any- break and resume.
+        // load existing progress if any - supports break and resume
         ChunkProgressManager chunkProgressManager = new ChunkProgressManager(progressFilepath);
         Set<Integer> completedChunks = chunkProgressManager.getCompletedChunks();
         int totalChunks = reader.getTotalChunks();
         log.info("Total chunks to process: {}", totalChunks);
 
-        //fixedThreadPool is chosen to control concurrency.
-        ExecutorService executorService = Executors.newFixedThreadPool(threadPoolSize);
-        List<Future<Map<String, Integer>>> futures = new ArrayList<>();
+        // shared concurrent map — all chunks write directly into this
+        ConcurrentMap<String, Integer> wordCounts = new ConcurrentHashMap<>();
 
+        // read all chunk data upfront (readers now hold lines in memory, so this is fast)
+        Map<Integer, List<String>> chunkData = new HashMap<>();
         for (int i = 0; i < totalChunks; i++) {
-            if (completedChunks.contains(i)){
+            if (!completedChunks.contains(i)) {
+                chunkData.put(i, reader.readChunk(i));
+            } else {
                 log.debug("Skipping already completed chunk: {}", i);
-                continue;
             }
+        }
 
-            int chunkIndex = i;
-            List<String> chunkLines = reader.readChunk(chunkIndex);
-            ChunkProcessor chunkProcessor = new ChunkProcessor(chunkLines);
-
-            //submits a Callable task per chunk and tracks the future
-            Future<Map<String, Integer>> future = executorService.submit(() -> {
-                Map<String, Integer> result = chunkProcessor.call();
+        // process chunks in parallel using parallelStream
+        chunkData.entrySet().parallelStream().forEach(entry -> {
+            int chunkIndex = entry.getKey();
+            new ChunkProcessor(entry.getValue(), wordCounts).process();
+            try {
                 chunkProgressManager.markChunkCompleted(chunkIndex);
-                return result;
-            });
-            futures.add(future);
-        }
-        executorService.shutdown();
-        executorService.awaitTermination(1, TimeUnit.HOURS);
-
-        //collect and merge results from all threads.
-        Map<String, Integer> finalWordCounts = new HashMap<>();
-        for(Future<Map<String, Integer>> future : futures){
-            Map<String , Integer> result = future.get();
-            for (Map.Entry<String, Integer> entry : result.entrySet()) {
-                finalWordCounts.merge(entry.getKey(), entry.getValue(), Integer::sum);
+            } catch (IOException e) {
+                log.error("Failed to mark chunk {} as completed", chunkIndex, e);
             }
-        }
+        });
 
-        log.info("Word count completed. Total unique words: {}", finalWordCounts.size());
-        return finalWordCounts;
+        log.info("Word count completed. Total unique words: {}", wordCounts.size());
+        return wordCounts;
     }
 }
