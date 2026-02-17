@@ -10,14 +10,13 @@ import java.io.File;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 
 @Service
 public class WordCountServiceImpl implements WordCountService {
 
     @Override
     public List<WordCountResult> getTopWords(String fileName, int linesPerChunk, int threadCount, String progressFile) {
-        try{
+        try {
             File file = new File(fileName);
             WordCountCoordinator coordinator = new WordCountCoordinator(file, linesPerChunk, threadCount, progressFile);
             Map<String, Integer> result = coordinator.processFile();
@@ -28,11 +27,8 @@ public class WordCountServiceImpl implements WordCountService {
                     .map(entry -> new WordCountResult(entry.getKey(), entry.getValue()))
                     .toList();
 
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new WordCountException("Thread was interrupted while counting words", e);
-        } catch (ExecutionException | IOException e) {
-            throw new WordCountException("Failed to count words due to processing or I/O error", e);
+        } catch (IOException e) {
+            throw new WordCountException("Failed to count words due to I/O error", e);
         }
     }
 }
